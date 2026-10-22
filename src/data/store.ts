@@ -12,7 +12,9 @@ function toRow(s: Shipment): Record<string, unknown> {
     po: s.po,
     part_number: s.partNumber,
     quantity: s.quantity,
+    quantity_unit: s.quantityUnit,
     package: s.package,
+    package_unit: s.packageUnit,
     kilo: (isNaN(s.kilo) || s.kilo == null) ? 0 : s.kilo,
     pick_up: s.pickUp,
     booking: s.booking,
@@ -41,7 +43,9 @@ function fromRow(r: Record<string, unknown>): Shipment {
     po: String(r.po ?? ''),
     partNumber: String(r.part_number ?? ''),
     quantity: String(r.quantity ?? ''),
+    quantityUnit: String(r.quantity_unit ?? ''),
     package: String(r.package ?? ''),
+    packageUnit: String(r.package_unit ?? ''),
     kilo: Number(r.kilo ?? 0),
     pickUp: String(r.pick_up ?? ''),
     booking: String(r.booking ?? ''),
@@ -56,6 +60,8 @@ function fromRow(r: Record<string, unknown>): Shipment {
     lastUpdated: String(r.last_updated ?? new Date().toISOString()),
     customClearance: Number(r.custom_clearance ?? 10),
     remarks: String(r.remarks ?? ''),
+    alert_sent_at: r.alert_sent_at ? String(r.alert_sent_at) : null,
+    container_alert_sent_at: r.container_alert_sent_at ? String(r.container_alert_sent_at) : null,
   };
 }
 

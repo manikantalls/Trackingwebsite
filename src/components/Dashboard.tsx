@@ -708,7 +708,7 @@ export default function Dashboard({ onView, onViewContainer, onViewPartNumber, o
                     )}
                     {[
                       'CW Consolidation','LLS Reference','Supplier','Invoice Spl','Delivery Note',
-                      'PO','Part Number','Quantity','Package','Kilo',
+                      'PO','Part Number','Quantity','Quantity Unit','Package','Package Unit','Kilo',
                       'Pick up','Booking','Vessel','Container',
                       'ETS','ETA','Transit Time (Days)','DDP ETA KN-MX','Requested DDP ETA KN-MX','DDP ETA Deviation (Days)','Status',
                       ...(isAdmin ? ['DDP Lead Time (Days)', ''] : []),
@@ -741,13 +741,13 @@ export default function Dashboard({ onView, onViewContainer, onViewPartNumber, o
                 <tbody className="divide-y divide-gray-50">
                   {loadingData ? (
                     <tr>
-                      <td colSpan={isAdmin ? 24 : 21} className="px-4 py-12 text-center text-gray-400">
+                      <td colSpan={isAdmin ? 26 : 23} className="px-4 py-12 text-center text-gray-400">
                         Loading shipments…
                       </td>
                     </tr>
                   ) : filtered.length === 0 ? (
                     <tr>
-                      <td colSpan={isAdmin ? 24 : 21} className="px-4 py-12 text-center text-gray-400">
+                      <td colSpan={isAdmin ? 26 : 23} className="px-4 py-12 text-center text-gray-400">
                         No shipments match your filters.
                       </td>
                     </tr>
@@ -778,7 +778,9 @@ export default function Dashboard({ onView, onViewContainer, onViewPartNumber, o
                         <td className="px-3 py-2 text-gray-600 border-r border-gray-50">{s.po || '—'}</td>
                         <td className="px-3 py-2 text-gray-700 font-medium border-r border-gray-50 max-w-[180px] truncate">{s.partNumber}</td>
                         <td className="px-3 py-2 text-gray-600 border-r border-gray-50">{s.quantity}</td>
+                        <td className="px-3 py-2 text-gray-600 border-r border-gray-50">{s.quantityUnit}</td>
                         <td className="px-3 py-2 text-gray-600 border-r border-gray-50">{s.package}</td>
+                        <td className="px-3 py-2 text-gray-600 border-r border-gray-50">{s.packageUnit}</td>
                         <td className="px-3 py-2 text-gray-600 border-r border-gray-50 text-right">{s.kilo}</td>
                         <td className="px-3 py-2 text-gray-600 border-r border-gray-50">{fmtDate(s.pickUp)}</td>
                         <td className="px-3 py-2 text-gray-700 font-medium border-r border-gray-50">{s.booking}</td>

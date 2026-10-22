@@ -131,7 +131,9 @@ export function parseExcelFile(file: File): Promise<Shipment[]> {
           const po           = String(col(row, 'PO', 'po', 'Purchase Order', 'purchase_order'));
           const partNumber   = String(col(row, 'Part Number', 'PartNumber', 'partNumber', 'part_number', 'Teilenummer'));
           const quantity     = String(col(row, 'Quantity', 'quantity', 'Menge'));
+          const quantityUnit = String(col(row, 'Quantity Unit', 'quantity unit', 'quantityUnit', 'quantity_unit', 'Einheit'));
           const pkg          = String(col(row, 'Package', 'package', 'Paket'));
+          const packageUnit  = String(col(row, 'Package Unit', 'package unit', 'packageUnit', 'package_unit', 'Paketeinheit'));
           const kilo         = Number(col(row, 'Kilo', 'kilo', 'Weight', 'weight', 'Gewicht') || 0);
           const pickUp       = parseDate(col(row, 'Pick up', 'Pick Up', 'Pickup', 'pickup', 'pickUp'));
           const booking      = String(col(row, 'Booking', 'booking', 'Buchung'));
@@ -148,7 +150,7 @@ export function parseExcelFile(file: File): Promise<Shipment[]> {
           const explicitId = String(col(row, 'ID', 'id') || '');
           const baseId = explicitId || [
             cw, llsRef, supplier, invoice, deliveryNote, po, partNumber,
-            quantity, pkg, String(kilo), booking, llsInvoice,
+            quantity, quantityUnit, pkg, packageUnit, String(kilo), booking, llsInvoice,
           ].join('|').replace(/\s+/g, ' ').trim();
           const count = seenIds.get(baseId) ?? 0;
           seenIds.set(baseId, count + 1);
@@ -164,7 +166,9 @@ export function parseExcelFile(file: File): Promise<Shipment[]> {
             po,
             partNumber,
             quantity,
+            quantityUnit,
             package: pkg,
+            packageUnit,
             kilo,
             pickUp,
             booking,
@@ -208,7 +212,9 @@ export function exportToExcel(shipments: Shipment[]): void {
     PO: s.po,
     'Part Number': s.partNumber,
     Quantity: s.quantity,
+    'Quantity Unit': s.quantityUnit,
     Package: s.package,
+    'Package Unit': s.packageUnit,
     Kilo: s.kilo,
     'Pick up': s.pickUp,
     Booking: s.booking,

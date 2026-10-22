@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, FormEvent } from 'react';
 import {
   ArrowLeft, RefreshCw, Mail, Send, AlertTriangle, Plus, X,
   CheckCircle2, Settings, Clock, FileText, Users, History, Zap, RotateCcw, Trash2,
+  Container, Package,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -25,6 +26,7 @@ interface AlertConfig {
 interface AlertLogEntry {
   id: string;
   shipment_id: string | null;
+  container: string | null;
   recipient: string;
   subject: string;
   status: string;
@@ -34,6 +36,13 @@ interface AlertLogEntry {
 }
 
 type Tab = 'delayed' | 'settings' | 'history';
+
+interface ContainerGroup {
+  container: string;
+  shipments: Shipment[];
+  delayedCount: number;
+  alerted: boolean;
+}
 
 export default function AlertSettings({ onBack }: Props) {
   const { session, profile } = useAuth();
@@ -61,7 +70,8 @@ export default function AlertSettings({ onBack }: Props) {
 
   // Sending
   const [sending, setSending] = useState(false);
-  const [sendResult, setSendResult] = useState<{ sent: number; total: number; results: { shipment_id: string; booking: string; status: string; error?: string }[] } | null>(null);
+  const [sendingContainer, setSendingContainer] = useState<string | null>(null);
+  const [sendResult, setSendResult] = useState<{ sent: number; total: number; results: { container: string; shipment_ids: string[]; status: string; error?: string }[] } | null>(null);
   const [testing, setTesting] = useState(false);
   const [testEmail, setTestEmail] = useState('');
 
@@ -138,8 +148,10 @@ export default function AlertSettings({ onBack }: Props) {
     if (error) {
       showToast('Failed to delete log entry', true);
     } else {
-      if (log?.shipment_id) {
-        await supabase.from('shipments').update({ alert_sent_at: null }).eq('id', log.shipment_id);
+      if (log?.container) {
+        await supabase.from('shipments').update({ container_alert_sent_at: null }).eq('container', log.container);
+      } else if (log?.shipment_id) {
+        await supabase.from('shipments').update({ container_alert_sent_at: null }).eq('id', log.shipment_id);
       }
       setLogs((prev) => prev.filter((l) => l.id !== logId));
       showToast('Log entry deleted — alert status reset');
@@ -155,7 +167,7 @@ export default function AlertSettings({ onBack }: Props) {
       showToast('Failed to clear history', true);
       return;
     }
-    const { error: shipErr } = await supabase.from('shipments').update({ alert_sent_at: null }).not('alert_sent_at', 'is', null);
+    const { error: shipErr } = await supabase.from('shipments').update({ container_alert_sent_at: null }).not('container_alert_sent_at', 'is', null);
     if (shipErr) {
       showToast('History cleared, but failed to reset shipment alert status', true);
     } else {
@@ -174,24 +186,68 @@ export default function AlertSettings({ onBack }: Props) {
     if (tab === 'history') loadLogs();
   }, [tab, loadLogs]);
 
-  const delayedShipments = shipments.filter((s) => {
+  const isDelayed = (s: Shipment): boolean => {
     const td = transitTimeDays(s.pickUp, s.eta);
     return td !== null && td > threshold;
-  });
+  };
 
-  const pendingAutoShipments = delayedShipments.filter((s) => !s.alert_sent_at);
-  const alreadyAlertedShipments = delayedShipments.filter((s) => s.alert_sent_at);
+  const delayedShipments = shipments.filter(isDelayed);
 
-  async function handleResetAlert(shipmentId: string) {
-    const { error } = await supabase
-      .from('shipments')
-      .update({ alert_sent_at: null })
-      .eq('id', shipmentId);
-    if (error) {
-      showToast('Failed to reset alert status', true);
-    } else {
-      showToast('Alert status reset — will be auto-sent next cycle');
-      await loadShipments();
+  // Group delayed shipments by container
+  const containerGroups: ContainerGroup[] = (() => {
+    const map = new Map<string, ContainerGroup>();
+    for (const s of delayedShipments) {
+      const key = s.container || `__no_container__${s.id}`;
+      let group = map.get(key);
+      if (!group) {
+        group = { container: s.container || '', shipments: [], delayedCount: 0, alerted: false };
+        map.set(key, group);
+      }
+      group.shipments.push(s);
+    }
+    // For each container group, also include non-delayed shipments from the same container
+    for (const group of map.values()) {
+      if (group.container) {
+        const allInContainer = shipments.filter((s) => s.container === group.container);
+        const existingIds = new Set(group.shipments.map((s) => s.id));
+        for (const s of allInContainer) {
+          if (!existingIds.has(s.id)) {
+            group.shipments.push(s);
+          }
+        }
+      }
+      group.delayedCount = group.shipments.filter(isDelayed).length;
+      group.alerted = group.shipments.every((s) => s.container_alert_sent_at);
+    }
+    return Array.from(map.values());
+  })();
+
+  const pendingAutoGroups = containerGroups.filter((g) => !g.alerted);
+  const alreadyAlertedGroups = containerGroups.filter((g) => g.alerted);
+
+  async function handleResetContainerAlert(container: string, shipmentId?: string) {
+    if (container) {
+      const { error } = await supabase
+        .from('shipments')
+        .update({ container_alert_sent_at: null })
+        .eq('container', container);
+      if (error) {
+        showToast('Failed to reset alert status', true);
+      } else {
+        showToast('Alert status reset for container — will auto-send next cycle');
+        await loadShipments();
+      }
+    } else if (shipmentId) {
+      const { error } = await supabase
+        .from('shipments')
+        .update({ container_alert_sent_at: null })
+        .eq('id', shipmentId);
+      if (error) {
+        showToast('Failed to reset alert status', true);
+      } else {
+        showToast('Alert status reset — will auto-send next cycle');
+        await loadShipments();
+      }
     }
   }
 
@@ -284,7 +340,7 @@ export default function AlertSettings({ onBack }: Props) {
   }
 
   async function handleSendAll() {
-    if (delayedShipments.length === 0) {
+    if (containerGroups.length === 0) {
       showToast('No delayed shipments to alert about');
       return;
     }
@@ -292,7 +348,7 @@ export default function AlertSettings({ onBack }: Props) {
       showToast('Add at least one To recipient in Email Settings first', true);
       return;
     }
-    if (!window.confirm(`Send delay alert emails for ${delayedShipments.length} delayed shipment(s)?`)) return;
+    if (!window.confirm(`Send delay alert emails for ${containerGroups.length} container group(s)?`)) return;
     setSending(true);
     setSendResult(null);
     try {
@@ -317,16 +373,16 @@ export default function AlertSettings({ onBack }: Props) {
       showToast('Add at least one To recipient in Email Settings first', true);
       return;
     }
-    setSending(true);
+    setSendingContainer(shipmentId);
     try {
       if (!(await persistConfig())) return;
       const result = await callAlertApi('single', { shipment_id: shipmentId });
-      showToast(`Alert sent for shipment ${result.results?.[0]?.booking ?? ''}`);
+      showToast(`Alert sent for ${result.results?.[0]?.container ?? 'shipment'}`);
       await loadShipments();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to send alert', true);
     } finally {
-      setSending(false);
+      setSendingContainer(null);
     }
   }
 
@@ -363,6 +419,7 @@ export default function AlertSettings({ onBack }: Props) {
   }
 
   const PLACEHOLDERS = [
+    '{container}', '{shipment_count}', '{delayed_count}', '{supplier_count}', '{shipments_list}',
     '{remarks}', '{booking}', '{vessel}', '{cw}', '{ets}', '{eta}', '{transit_days}',
   ];
 
@@ -374,7 +431,7 @@ export default function AlertSettings({ onBack }: Props) {
           <img src="/logo.png" alt="Knipping Logo" className="h-28 w-auto object-contain" />
           <div>
             <h1 className="text-base font-bold text-gray-900 leading-tight">Delay Alert Management</h1>
-            <p className="text-xs text-gray-400">Configure and send shipment delay notifications</p>
+            <p className="text-xs text-gray-400">Configure and send shipment delay notifications — grouped by container</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -418,9 +475,9 @@ export default function AlertSettings({ onBack }: Props) {
             >
               <Icon className="w-4 h-4" />
               {label}
-              {key === 'delayed' && delayedShipments.length > 0 && (
+              {key === 'delayed' && containerGroups.length > 0 && (
                 <span className="ml-1 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-100 text-rose-700">
-                  {delayedShipments.length}
+                  {containerGroups.length}
                 </span>
               )}
             </button>
@@ -440,16 +497,16 @@ export default function AlertSettings({ onBack }: Props) {
               <div className="flex-1">
                 <h3 className="text-sm font-bold text-gray-900">Automatic delay alerts are active</h3>
                 <p className="text-xs text-gray-600 mt-0.5">
-                  A scheduled job checks every 30 minutes for shipments with transit time &gt; {threshold} days and sends delay emails automatically using the Remarks field as the reason. Each shipment is emailed only once unless you reset its alert status.
+                  A scheduled job checks every 30 minutes for shipments with transit time &gt; {threshold} days and sends delay emails automatically, grouped by container. Each container is emailed only once unless you reset its alert status.
                 </p>
                 <div className="flex items-center gap-4 mt-2 text-xs">
                   <span className="flex items-center gap-1 text-rose-600 font-medium">
                     <AlertTriangle className="w-3 h-3" />
-                    {pendingAutoShipments.length} pending auto-send
+                    {pendingAutoGroups.length} pending auto-send
                   </span>
                   <span className="flex items-center gap-1 text-emerald-600 font-medium">
                     <CheckCircle2 className="w-3 h-3" />
-                    {alreadyAlertedShipments.length} already alerted
+                    {alreadyAlertedGroups.length} already alerted
                   </span>
                 </div>
               </div>
@@ -459,20 +516,20 @@ export default function AlertSettings({ onBack }: Props) {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    Delayed Shipments (Transit Time &gt; {threshold} days)
+                    <Container className="w-4 h-4 text-rose-500" />
+                    Delayed Shipments Grouped by Container (Transit Time &gt; {threshold} days)
                   </h2>
                   <p className="text-xs text-gray-500 mt-1">
-                    Shipments where ETA − Pick up exceeds {threshold} days. The Remarks field is used as the delay reason in the email.
+                    Shipments where ETA − Pick up exceeds {threshold} days. All shipments in the same container are listed together in one email, including non-delayed ones for context.
                   </p>
                 </div>
                 <button
                   onClick={handleSendAll}
-                  disabled={sending || delayedShipments.length === 0}
+                  disabled={sending || containerGroups.length === 0}
                   className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-xl hover:bg-blue-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {sending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                  {sending ? 'Sending…' : `Send All Alerts (${delayedShipments.length})`}
+                  {sending ? 'Sending…' : `Send All Alerts (${containerGroups.length})`}
                 </button>
               </div>
 
@@ -487,88 +544,115 @@ export default function AlertSettings({ onBack }: Props) {
 
               {shipmentsLoading ? (
                 <div className="flex items-center justify-center py-12 text-gray-400 text-sm">Loading shipments…</div>
-              ) : delayedShipments.length === 0 ? (
+              ) : containerGroups.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-12 text-gray-400 text-sm">
                   <CheckCircle2 className="w-8 h-8 mb-2 text-emerald-400" />
                   No delayed shipments. All shipments are within the {threshold}-day transit threshold.
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-gray-200 text-left text-xs text-gray-400 uppercase tracking-wider">
-                        <th className="py-2 px-3 font-semibold">CW</th>
-                        <th className="py-2 px-3 font-semibold">Booking</th>
-                        <th className="py-2 px-3 font-semibold">Vessel</th>
-                        <th className="py-2 px-3 font-semibold">ETS</th>
-                        <th className="py-2 px-3 font-semibold">ETA</th>
-                        <th className="py-2 px-3 font-semibold">Transit</th>
-                        <th className="py-2 px-3 font-semibold">Remarks (Reason)</th>
-                        <th className="py-2 px-3 font-semibold">Auto-Sent</th>
-                        <th className="py-2 px-3 font-semibold text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {delayedShipments.map((s) => {
-                        const td = transitTimeDays(s.pickUp, s.eta);
-                        return (
-                          <tr key={s.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
-                            <td className="py-2.5 px-3 font-mono text-gray-700">{s.cw}</td>
-                            <td className="py-2.5 px-3 text-gray-700">{s.booking || '—'}</td>
-                            <td className="py-2.5 px-3 text-gray-700">{s.vessel || '—'}</td>
-                            <td className="py-2.5 px-3 text-gray-500">{fmtDate(s.ets)}</td>
-                            <td className="py-2.5 px-3 text-gray-500">{fmtDate(s.eta)}</td>
-                            <td className="py-2.5 px-3">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-rose-100 text-rose-700">
-                                <Clock className="w-3 h-3" />
-                                {td}d
+                <div className="space-y-4">
+                  {containerGroups.map((group) => {
+                    const groupKey = group.container || `__no_container__${group.shipments[0]?.id}`;
+                    const alerted = group.alerted;
+                    return (
+                      <div key={groupKey} className="border border-gray-200 rounded-xl overflow-hidden">
+                        {/* Container header */}
+                        <div className={`flex items-center justify-between px-4 py-3 ${alerted ? 'bg-emerald-50' : 'bg-amber-50'}`}>
+                          <div className="flex items-center gap-2">
+                            <Container className={`w-4 h-4 ${alerted ? 'text-emerald-600' : 'text-amber-600'}`} />
+                            <span className="text-sm font-bold text-gray-900">
+                              {group.container || '(no container number)'}
+                            </span>
+                            <span className="text-xs text-gray-500">
+                              {group.shipments.length} shipment(s) · {group.delayedCount} delayed
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {alerted ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-700">
+                                <CheckCircle2 className="w-3 h-3" /> Alert Sent
                               </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-gray-600 max-w-xs truncate" title={s.remarks}>
-                              {s.remarks || <span className="text-gray-300 italic">No remarks</span>}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              {s.alert_sent_at ? (
-                                <div className="flex flex-col gap-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-700 w-fit">
-                                    <CheckCircle2 className="w-3 h-3" /> Sent
-                                  </span>
-                                  <span className="text-[10px] text-gray-400">{fmtDateTime(s.alert_sent_at)}</span>
-                                </div>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-700">
-                                  <Clock className="w-3 h-3" /> Pending
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  onClick={() => handleSendSingle(s.id)}
-                                  disabled={sending}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50 transition-colors disabled:opacity-50"
-                                  title="Send alert now"
-                                >
-                                  <Send className="w-3 h-3" />
-                                  Send
-                                </button>
-                                {s.alert_sent_at && (
-                                  <button
-                                    onClick={() => handleResetAlert(s.id)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-gray-500 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors"
-                                    title="Reset alert status so it auto-sends again"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    Reset
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-700">
+                                <Clock className="w-3 h-3" /> Pending
+                              </span>
+                            )}
+                            <button
+                              onClick={() => handleSendSingle(group.shipments[0]?.id)}
+                              disabled={sendingContainer === group.shipments[0]?.id}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50 transition-colors disabled:opacity-50"
+                              title="Send alert for this container"
+                            >
+                              {sendingContainer === group.shipments[0]?.id ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                              Send
+                            </button>
+                            {alerted && (
+                              <button
+                                onClick={() => handleResetContainerAlert(group.container, group.shipments[0]?.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-gray-500 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors"
+                                title="Reset alert status so it auto-sends again"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {/* Shipments table */}
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm">
+                            <thead>
+                              <tr className="border-b border-gray-200 text-left text-xs text-gray-400 uppercase tracking-wider">
+                                <th className="py-2 px-3 font-semibold">CW</th>
+                                <th className="py-2 px-3 font-semibold">Booking</th>
+                                <th className="py-2 px-3 font-semibold">Vessel</th>
+                                <th className="py-2 px-3 font-semibold">ETS</th>
+                                <th className="py-2 px-3 font-semibold">ETA</th>
+                                <th className="py-2 px-3 font-semibold">Transit</th>
+                                <th className="py-2 px-3 font-semibold">Status</th>
+                                <th className="py-2 px-3 font-semibold">Remarks</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {group.shipments.map((s) => {
+                                const td = transitTimeDays(s.pickUp, s.eta);
+                                const delayed = isDelayed(s);
+                                return (
+                                  <tr key={s.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
+                                    <td className="py-2.5 px-3 font-mono text-gray-700">{s.cw}</td>
+                                    <td className="py-2.5 px-3 text-gray-700">{s.booking || '—'}</td>
+                                    <td className="py-2.5 px-3 text-gray-700">{s.vessel || '—'}</td>
+                                    <td className="py-2.5 px-3 text-gray-500">{fmtDate(s.ets)}</td>
+                                    <td className="py-2.5 px-3 text-gray-500">{fmtDate(s.eta)}</td>
+                                    <td className="py-2.5 px-3">
+                                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold ${delayed ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                                        <Clock className="w-3 h-3" />
+                                        {td}d
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      {delayed ? (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-rose-100 text-rose-700">
+                                          <AlertTriangle className="w-3 h-3" /> Delayed
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-700">
+                                          <CheckCircle2 className="w-3 h-3" /> OK
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-gray-600 max-w-xs truncate" title={s.remarks}>
+                                      {s.remarks || <span className="text-gray-300 italic">No remarks</span>}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -696,6 +780,12 @@ export default function AlertSettings({ onBack }: Props) {
                     </button>
                   ))}
                 </div>
+                <div className="flex items-start gap-2 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+                  <Package className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+                  <p className="text-xs text-blue-700">
+                    <strong>Container placeholders:</strong> {'{container}'} shows the container number, {'{shipment_count}'} shows the total number of shipments in the container, {'{delayed_count}'} shows how many are delayed, {'{supplier_count}'} shows how many distinct suppliers have delayed shipments, and {'{shipments_list}'} inserts a formatted list of all delayed shipments. The per-shipment placeholders ({'{booking}'}, {'{vessel}'}, etc.) use the first delayed shipment in the container.
+                  </p>
+                </div>
               </div>
               <div className="space-y-4">
                 <div>
@@ -704,7 +794,7 @@ export default function AlertSettings({ onBack }: Props) {
                     type="text"
                     value={subjectTemplate}
                     onChange={(e) => setSubjectTemplate(e.target.value)}
-                    placeholder="Shipment Delay Alert - {booking} - {vessel}"
+                    placeholder="Shipment Delay Alert - Container {container}"
                     className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent font-mono"
                   />
                 </div>
@@ -714,10 +804,10 @@ export default function AlertSettings({ onBack }: Props) {
                     value={bodyTemplate}
                     onChange={(e) => setBodyTemplate(e.target.value)}
                     rows={10}
-                    placeholder={'Dear Team,\n\nThe shipment for CW{cw} is delayed.\nReason: {remarks}\nTransit time: {transit_days} days\n\nRegards,\nLLS Mexico Team'}
+                    placeholder={'Dear Team,\n\nThe following shipment(s) in container {container} are delayed ({shipment_count} shipment(s) affected):\n\n{shipments_list}\n\nPlease take necessary action.\n\nRegards,\nLLS Mexico Team'}
                     className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent font-mono resize-y"
                   />
-                  <p className="text-xs text-gray-400 mt-1">Use \n for line breaks. Placeholders are replaced per shipment.</p>
+                  <p className="text-xs text-gray-400 mt-1">Use \n for line breaks. Container placeholders are replaced per container group; per-shipment placeholders use the first delayed shipment.</p>
                 </div>
               </div>
             </div>
@@ -802,6 +892,7 @@ export default function AlertSettings({ onBack }: Props) {
                   <thead>
                     <tr className="border-b border-gray-200 text-left text-xs text-gray-400 uppercase tracking-wider">
                       <th className="py-2 px-3 font-semibold">Sent At</th>
+                      <th className="py-2 px-3 font-semibold">Container</th>
                       <th className="py-2 px-3 font-semibold">Recipient</th>
                       <th className="py-2 px-3 font-semibold">Subject</th>
                       <th className="py-2 px-3 font-semibold">Type</th>
@@ -814,6 +905,16 @@ export default function AlertSettings({ onBack }: Props) {
                     {logs.map((log) => (
                       <tr key={log.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
                         <td className="py-2.5 px-3 text-gray-500 whitespace-nowrap">{fmtDateTime(log.sent_at)}</td>
+                        <td className="py-2.5 px-3">
+                          {log.container ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono bg-gray-100 text-gray-700">
+                              <Container className="w-3 h-3" />
+                              {log.container}
+                            </span>
+                          ) : (
+                            <span className="text-gray-400 text-xs">—</span>
+                          )}
+                        </td>
                         <td className="py-2.5 px-3 text-gray-700 max-w-xs truncate" title={log.recipient}>{log.recipient}</td>
                         <td className="py-2.5 px-3 text-gray-700 max-w-xs truncate" title={log.subject}>{log.subject}</td>
                         <td className="py-2.5 px-3">

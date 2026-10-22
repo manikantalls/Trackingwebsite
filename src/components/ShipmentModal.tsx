@@ -26,7 +26,9 @@ const BLANK: Omit<Shipment, 'id'> = {
   po: '',
   partNumber: '',
   quantity: '',
+  quantityUnit: '',
   package: '',
+  packageUnit: '',
   kilo: 0,
   pickUp: '',
   booking: '',
@@ -142,7 +144,9 @@ export default function ShipmentModal({ initial, onSave, onClose }: Props) {
                 <Field label="PO" name="po" {...textField('po')} />
                 <Field label="Part Number" name="partNumber" required {...textField('partNumber')} />
                 <Field label="Quantity" name="quantity" {...textField('quantity')} />
+                <Field label="Quantity Unit" name="quantityUnit" {...textField('quantityUnit')} />
                 <Field label="Package" name="package" {...textField('package')} />
+                <Field label="Package Unit" name="packageUnit" {...textField('packageUnit')} />
                 <div>
                   <label className="block text-xs font-medium text-gray-600 mb-1">Kilo</label>
                   <input

@@ -26,11 +26,15 @@ interface ShipmentRow {
   cw: string;
   booking: string;
   vessel: string;
+  container: string;
+  part_number: string;
+  supplier: string;
   pick_up: string | null;
   ets: string | null;
   eta: string | null;
   remarks: string;
   alert_sent_at: string | null;
+  container_alert_sent_at: string | null;
 }
 
 function fmtDate(iso: string | null): string {
@@ -48,18 +52,66 @@ function transitDays(pickUp: string | null, eta: string | null): number | null {
   return Math.round((a.getTime() - p.getTime()) / 86400000);
 }
 
+interface ContainerGroup {
+  key: string; // container number or shipment id for no-container
+  container: string; // container number or "" for no-container
+  shipments: ShipmentRow[];
+  delayedCount: number;
+}
+
+function groupByContainer(shipments: ShipmentRow[]): ContainerGroup[] {
+  const map = new Map<string, ContainerGroup>();
+  for (const s of shipments) {
+    const key = s.container || `__no_container__${s.id}`;
+    let group = map.get(key);
+    if (!group) {
+      group = { key, container: s.container || "", shipments: [], delayedCount: 0 };
+      map.set(key, group);
+    }
+    group.shipments.push(s);
+  }
+  return Array.from(map.values());
+}
+
+function buildShipmentsList(group: ContainerGroup, threshold: number): string {
+  const lines: string[] = [];
+  for (const s of group.shipments) {
+    const td = transitDays(s.pick_up, s.eta);
+    if (td === null || td <= threshold) continue;
+    const tdStr = `${td} days`;
+    const cw = s.cw.startsWith("CW") ? s.cw : `CW${s.cw}`;
+    lines.push(
+      `${cw} | Supplier: ${s.supplier || "—"} | Part: ${s.part_number || "—"} | Booking: ${s.booking || "—"} | Vessel: ${s.vessel || "—"} | ETS: ${fmtDate(s.ets)} | ETA: ${fmtDate(s.eta)} | Transit: ${tdStr} | Remarks: ${s.remarks || "—"}`,
+    );
+  }
+  return lines.join("\n");
+}
+
 function fillTemplate(
   template: string,
-  s: ShipmentRow,
-  td: number,
+  group: ContainerGroup,
+  threshold: number,
 ): string {
+  const firstDelayed = group.shipments.find((s) => {
+    const td = transitDays(s.pick_up, s.eta);
+    return td !== null && td > threshold;
+  }) ?? group.shipments[0];
+  const td = transitDays(firstDelayed.pick_up, firstDelayed.eta) ?? 0;
+
+  const supplierCount = new Set(group.shipments.map((s) => (s.supplier ?? "").trim().toLowerCase()).filter(Boolean)).size;
+
   return template
-    .replace(/\{remarks\}/gi, s.remarks || "")
-    .replace(/\{booking\}/gi, s.booking || "")
-    .replace(/\{vessel\}/gi, s.vessel || "")
-    .replace(/\{cw\}/gi, s.cw || "")
-    .replace(/\{ets\}/gi, fmtDate(s.ets))
-    .replace(/\{eta\}/gi, fmtDate(s.eta))
+    .replace(/\{container\}/gi, group.container || "(no container)")
+    .replace(/\{shipment_count\}/gi, String(group.shipments.length))
+    .replace(/\{delayed_count\}/gi, String(group.delayedCount))
+    .replace(/\{supplier_count\}/gi, String(supplierCount))
+    .replace(/\{shipments_list\}/gi, buildShipmentsList(group, threshold))
+    .replace(/\{remarks\}/gi, firstDelayed.remarks || "")
+    .replace(/\{booking\}/gi, firstDelayed.booking || "")
+    .replace(/\{vessel\}/gi, firstDelayed.vessel || "")
+    .replace(/\{cw\}/gi, firstDelayed.cw.startsWith("CW") ? firstDelayed.cw : `CW${firstDelayed.cw}`)
+    .replace(/\{ets\}/gi, fmtDate(firstDelayed.ets))
+    .replace(/\{eta\}/gi, fmtDate(firstDelayed.eta))
     .replace(/\{transit_days\}/gi, String(td));
 }
 
@@ -159,8 +211,6 @@ Deno.serve(async (req: Request) => {
     );
 
     // ── Auth ──────────────────────────────────────────────────
-    // "auto" mode is called by the pg_cron job with a shared secret.
-    // All other modes require an authenticated admin.
     let callerEmail: string | null = null;
 
     if (mode === "auto") {
@@ -249,8 +299,8 @@ Deno.serve(async (req: Request) => {
 
     // ── Load shipments ────────────────────────────────────────
     const selectCols = mode === "auto"
-      ? "id, cw, booking, vessel, pick_up, ets, eta, remarks, alert_sent_at"
-      : "id, cw, booking, vessel, pick_up, ets, eta, remarks";
+      ? "id, cw, booking, vessel, container, part_number, supplier, pick_up, ets, eta, remarks, alert_sent_at, container_alert_sent_at"
+      : "id, cw, booking, vessel, container, part_number, supplier, pick_up, ets, eta, remarks, container_alert_sent_at";
 
     const { data: shipments, error: shipErr } = await supabase
       .from("shipments")
@@ -261,70 +311,122 @@ Deno.serve(async (req: Request) => {
     const threshold = config.transit_threshold ?? 42;
     const allShipments = (shipments ?? []) as ShipmentRow[];
 
-    let targets: ShipmentRow[];
+    // Determine which shipments are delayed
+    const isDelayed = (s: ShipmentRow): boolean => {
+      const td = transitDays(s.pick_up, s.eta);
+      return td !== null && td > threshold;
+    };
+
+    let targetShipments: ShipmentRow[];
 
     if (mode === "single") {
-      targets = allShipments.filter((s) => s.id === body?.shipment_id);
-      if (targets.length === 0) return err("Shipment not found");
+      // Single mode: find the shipment, then group by its container
+      targetShipments = allShipments.filter((s) => s.id === body?.shipment_id);
+      if (targetShipments.length === 0) return err("Shipment not found");
     } else if (mode === "auto") {
-      // Auto mode: only shipments that are delayed AND haven't been alerted yet
-      targets = allShipments.filter((s) => {
-        const td = transitDays(s.pick_up, s.eta);
-        return td !== null && td > threshold && !s.alert_sent_at;
-      });
+      // Auto mode: only delayed shipments that haven't been container-alerted yet
+      targetShipments = allShipments.filter((s) => isDelayed(s) && !s.container_alert_sent_at);
     } else {
-      // "all" mode: all delayed shipments (manual trigger, ignores alert_sent_at)
-      targets = allShipments.filter((s) => {
-        const td = transitDays(s.pick_up, s.eta);
-        return td !== null && td > threshold;
-      });
+      // "all" mode: all delayed shipments (manual trigger)
+      targetShipments = allShipments.filter((s) => isDelayed(s));
     }
 
-    if (targets.length === 0) {
-      return ok({ success: true, message: "No delayed shipments to alert.", sent: 0, results: [] });
+    if (targetShipments.length === 0) {
+      return ok({ success: true, message: "No delayed shipments to alert.", sent: 0, total: 0, results: [] });
     }
 
-    const results: { shipment_id: string; booking: string; status: string; error?: string }[] = [];
+    // For "single" mode, we need all shipments in the same container
+    let groups: ContainerGroup[];
+
+    if (mode === "single") {
+      const target = targetShipments[0];
+      const containerKey = target.container || `__no_container__${target.id}`;
+      if (target.container) {
+        // Include ALL shipments in the same container
+        const sameContainer = allShipments.filter((s) => s.container === target.container);
+        groups = groupByContainer(sameContainer);
+      } else {
+        // No container — just this one shipment
+        groups = [{ key: containerKey, container: "", shipments: [target], delayedCount: 1 }];
+      }
+    } else {
+      // For "all" and "auto" modes, group delayed shipments by container
+      groups = groupByContainer(targetShipments);
+
+      // For each group, also include non-delayed shipments from the same container
+      for (const group of groups) {
+        if (group.container) {
+          const allInContainer = allShipments.filter((s) => s.container === group.container);
+          // Merge in any shipments not already in the group
+          const existingIds = new Set(group.shipments.map((s) => s.id));
+          for (const s of allInContainer) {
+            if (!existingIds.has(s.id)) {
+              group.shipments.push(s);
+            }
+          }
+        }
+      }
+    }
+
+    // Count delayed shipments per group
+    for (const group of groups) {
+      group.delayedCount = group.shipments.filter((s) => isDelayed(s)).length;
+    }
+
+    const results: { container: string; shipment_ids: string[]; status: string; error?: string }[] = [];
     let sentCount = 0;
     const isAuto = mode === "auto";
+    const now = new Date().toISOString();
 
-    for (const s of targets) {
-      const td = transitDays(s.pick_up, s.eta) ?? 0;
-      const subject = fillTemplate(config.subject_template, s, td);
-      const bodyText = fillTemplate(config.body_template, s, td);
+    for (const group of groups) {
+      const subject = fillTemplate(config.subject_template, group, threshold);
+      const bodyText = fillTemplate(config.body_template, group, threshold);
+      const shipmentIds = group.shipments.map((s) => s.id);
 
       try {
         await sendMail(accessToken, fromAddress, toRecipients, ccRecipients, subject, bodyText);
         await supabase.from("alert_log").insert({
-          shipment_id: s.id,
+          shipment_id: group.shipments[0]?.id ?? null,
+          container: group.container || null,
           recipient: toRecipients.join(", "),
           subject,
           status: "sent",
           auto_sent: isAuto,
         });
 
-        // Mark the shipment as alerted so it won't be auto-emailed again
-        await supabase
-          .from("shipments")
-          .update({ alert_sent_at: new Date().toISOString() })
-          .eq("id", s.id);
+        // Mark all shipments in this container as alerted
+        if (group.container) {
+          await supabase
+            .from("shipments")
+            .update({ container_alert_sent_at: now })
+            .eq("container", group.container);
+        } else {
+          // No container — mark just this shipment
+          for (const sid of shipmentIds) {
+            await supabase
+              .from("shipments")
+              .update({ container_alert_sent_at: now })
+              .eq("id", sid);
+          }
+        }
 
-        results.push({ shipment_id: s.id, booking: s.booking, status: "sent" });
+        results.push({ container: group.container || "(no container)", shipment_ids: shipmentIds, status: "sent" });
         sentCount++;
       } catch (e) {
         await supabase.from("alert_log").insert({
-          shipment_id: s.id,
+          shipment_id: group.shipments[0]?.id ?? null,
+          container: group.container || null,
           recipient: toRecipients.join(", "),
           subject,
           status: "failed",
           error: String(e),
           auto_sent: isAuto,
         });
-        results.push({ shipment_id: s.id, booking: s.booking, status: "failed", error: String(e) });
+        results.push({ container: group.container || "(no container)", shipment_ids: shipmentIds, status: "failed", error: String(e) });
       }
     }
 
-    return ok({ success: true, sent: sentCount, total: targets.length, results });
+    return ok({ success: true, sent: sentCount, total: groups.length, results });
   } catch (e) {
     return err(String(e), 500);
   }

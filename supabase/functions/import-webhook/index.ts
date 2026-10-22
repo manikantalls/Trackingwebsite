@@ -72,15 +72,10 @@ function mapRow(raw: Record<string, unknown>): Record<string, unknown> {
   const po           = cleanStr(field(raw, "po", "purchase order", "purchaseorder", "purchase order number", "purchaseordernumber"));
   const partNumber   = cleanStr(field(raw, "part number", "partnumber"));
 
-  // Quantity: prefer explicit string, fall back to pieces count; bare numbers get " PCS" appended
   const quantityRaw = field(raw, "quantity");
   const piecesRaw   = field(raw, "number of pieces", "numberofpieces", "pieces");
-  const quantityVal = quantityRaw || piecesRaw;
-  const quantity = quantityVal
-    ? /^\d+(\.\d+)?$/.test(String(quantityVal).trim())
-      ? `${String(quantityVal).trim()} PCS`
-      : cleanStr(quantityVal)
-    : "";
+  const quantity = cleanStr(quantityRaw || piecesRaw);
+  const quantityUnit = cleanStr(field(raw, "quantity unit", "quantityunit", "unit"));
 
   // Weight — also accepts total_weight_kg. Zero is a valid value, so use an explicit
   // check instead of `|| 0` which would swallow a legitimate 0.
@@ -88,15 +83,12 @@ function mapRow(raw: Record<string, unknown>): Record<string, unknown> {
     "total weight", "totalweight", "total weight kg", "totalweightkg", "weight kg", "weightkg",
     "weight", "kilo"
   );
-  const kilo = kiloRaw !== "" && !isNaN(Number(kiloRaw)) ? Number(kiloRaw) : 0;
+  const kiloMatch = kiloRaw !== "" ? String(kiloRaw).match(/[\d]+(?:[.,]\d+)?/) : null;
+  const kilo = kiloMatch ? Number(kiloMatch[0].replace(",", ".")) : 0;
 
-  // Pallets → stored in the "package" column
   const palletsRaw = field(raw, "number of pallets", "numberofpallets", "pallets", "package");
-  const pkg = palletsRaw
-    ? /^\d+$/.test(String(palletsRaw).trim())
-      ? `${String(palletsRaw).trim()} Pallet${Number(palletsRaw) !== 1 ? "s" : ""}`
-      : cleanStr(palletsRaw)
-    : "";
+  const pkg = cleanStr(palletsRaw);
+  const packageUnit = cleanStr(field(raw, "package unit", "packageunit"));
 
   // ── Optional fields (filled in later via the dashboard) ──────────────────
   const cw              = cleanStr(field(raw, "cw", "cw consolidation", "cwconsolidation"));
@@ -136,7 +128,9 @@ function mapRow(raw: Record<string, unknown>): Record<string, unknown> {
     po,
     part_number: partNumber,
     quantity,
+    quantity_unit: quantityUnit,
     package: pkg,
+    package_unit: packageUnit,
     kilo,
     pick_up: pickUp,
     booking,

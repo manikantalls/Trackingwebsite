@@ -15,7 +15,9 @@ export interface Shipment {
   po: string;             // Purchase order number
   partNumber: string;     // e.g. "305082 75 280541 001"
   quantity: string;       // e.g. "2500 PCS" or "1000 KG"
+  quantityUnit: string;   // e.g. "PCS" or "KG"
   package: string;        // e.g. "1 Carton"
+  packageUnit: string;    // e.g. "Carton" or "Pallet"
   kilo: number;           // weight in kg
   pickUp: string;         // pickup date (ISO date string)
   booking: string;        // booking ref, e.g. "459HA1570954"
@@ -31,6 +33,7 @@ export interface Shipment {
   customClearance: number; // days for customs clearance, default 10; used to compute DDP Lead Time = ETA + customClearance
   remarks: string;        // free-text notes per shipment
   alert_sent_at?: string | null; // timestamp of last automatic delay alert, null if not yet sent
+  container_alert_sent_at?: string | null; // timestamp of last container-grouped delay alert
 }
 
 // Transit Time (days) = ETA - Pickup date. Returns null when either date is missing or invalid.
