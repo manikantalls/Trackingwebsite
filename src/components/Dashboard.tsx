@@ -96,7 +96,7 @@ export default function Dashboard({ onView, onViewContainer, onViewPartNumber, o
     const seen = new Set<string>();
     const results: { label: string; value: string }[] = [];
     const add = (label: string, value: string) => {
-      const key = `${label}:${value}`;
+      const key = `${label}:${value.toLowerCase()}`;
       if (value && value.toLowerCase().includes(q) && !seen.has(key)) {
         seen.add(key);
         results.push({ label, value });
