@@ -154,15 +154,23 @@ Deno.serve(async (req: Request) => {
         continue;
       }
 
-      // Match both "CW30" and bare "30" formats stored in the database.
-      // Also supports sub-week variants like "CW35/1" / "35/1".
-      const cwMatches = [cwLabel, cwNum];
+      // Match both "CW30" and bare "30" formats stored in the database,
+      // including sub-week variants like "35/1", "CW35/2" and "35 (1)".
+      const baseNum = cwNum.match(/^\d+/)?.[0] ?? cwNum;
+      const exactValues = Array.from(new Set([cwLabel, cwNum, baseNum, `CW${baseNum}`]));
+      const likePatterns = [
+        `${baseNum} (*`, `CW${baseNum} (*`, `${baseNum}/*`, `CW${baseNum}/*`,
+      ];
+      const cwFilter = [
+        ...exactValues.map((v) => `cw.eq."${v}"`),
+        ...likePatterns.map((p) => `cw.like."${p}"`),
+      ].join(",");
 
       if (subjectRaw === "update") {
         const { error: updError, count } = await supabase
           .from("shipments")
           .update({ ...updateData, last_updated: now }, { count: "exact" })
-          .in("cw", cwMatches);
+          .or(cwFilter);
 
         if (updError) {
           results.push({ subject: subjectRaw, cw: cwLabel, error: updError.message });
@@ -178,7 +186,7 @@ Deno.serve(async (req: Request) => {
           const { error: e, count } = await supabase
             .from("shipments")
             .update({ booking, last_updated: now }, { count: "exact" })
-            .in("cw", cwMatches)
+            .or(cwFilter)
             .eq("booking", "");
           if (e) itemError = e.message;
           touched = Math.max(touched, count ?? 0);
@@ -187,7 +195,7 @@ Deno.serve(async (req: Request) => {
           const { error: e, count } = await supabase
             .from("shipments")
             .update({ vessel, last_updated: now }, { count: "exact" })
-            .in("cw", cwMatches)
+            .or(cwFilter)
             .eq("vessel", "");
           if (e) itemError = e.message;
           touched = Math.max(touched, count ?? 0);
@@ -196,7 +204,7 @@ Deno.serve(async (req: Request) => {
           const { error: e, count } = await supabase
             .from("shipments")
             .update({ ets, last_updated: now }, { count: "exact" })
-            .in("cw", cwMatches)
+            .or(cwFilter)
             .is("ets", null);
           if (e) itemError = e.message;
           touched = Math.max(touched, count ?? 0);
@@ -205,7 +213,7 @@ Deno.serve(async (req: Request) => {
           const { error: e, count } = await supabase
             .from("shipments")
             .update({ eta, last_updated: now }, { count: "exact" })
-            .in("cw", cwMatches)
+            .or(cwFilter)
             .is("eta", null);
           if (e) itemError = e.message;
           touched = Math.max(touched, count ?? 0);
@@ -214,7 +222,7 @@ Deno.serve(async (req: Request) => {
           const { error: e, count } = await supabase
             .from("shipments")
             .update({ container, last_updated: now }, { count: "exact" })
-            .in("cw", cwMatches)
+            .or(cwFilter)
             .eq("container", "");
           if (e) itemError = e.message;
           touched = Math.max(touched, count ?? 0);
@@ -223,7 +231,7 @@ Deno.serve(async (req: Request) => {
           const { error: e, count } = await supabase
             .from("shipments")
             .update({ status, status_note: statusNote, last_updated: now }, { count: "exact" })
-            .in("cw", cwMatches)
+            .or(cwFilter)
             .eq("status", "AT_DEPARTURE_PORT");
           if (e) itemError = e.message;
           touched = Math.max(touched, count ?? 0);

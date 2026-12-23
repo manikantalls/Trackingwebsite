@@ -1,0 +1,21 @@
+{
+  "projectId": "66476458",
+  "functions": {
+    "create-user": {
+      "hasChanged": false,
+      "hash": "c2e628ccb0730caba7de9cb61109eb4a10ccc40cca2500b2b56a7c031ff97841"
+    },
+    "import-webhook": {
+      "hasChanged": false,
+      "hash": "2c6a07a5c58d4303eaed68a36d0730bd12193bd7cdb4f5c6db6224559d362dae"
+    },
+    "send-delay-alert": {
+      "hasChanged": false,
+      "hash": "46809475d62bae6f19e375b65e924776d932664bc65bc308ed6d7ab789a082a3"
+    },
+    "update-shipment-week": {
+      "hasChanged": false,
+      "hash": "2425b4654a39d8f143305a5de41e600e99ea9b2a37640022abc27231d89c3239"
+    }
+  }
+}
